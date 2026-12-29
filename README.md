@@ -10,9 +10,11 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 
 - Reads battery names and MAC addresses from `redodo_macs.txt` in the same directory as `check_redodo.py` (supports `#` comments and blank lines).
 - Auto-detects the BMS protocol via `aiobmsble.utils.identify`.
-- Polls every `1.0` seconds (`INTERVAL_SECONDS`) and keeps connections open across loop iterations using `AsyncExitStack`, reconnecting only when an error occurs.
+- Polls every `1.0` seconds (`INTERVAL_SECONDS`), keeping active connections open across loop iterations and rescanning for unavailable batteries every `15` seconds (`RESCAN_COOLDOWN_SECONDS`).
 - Displays ANSI-colored pack voltage, current, temperature, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode sparkline histories (`HISTORY_LEN = 90`, 90 seconds) sharing a common per-battery min/max scale across cells.
 - Prints a parallel summary line (`Pack-Diff`, `Total Current`, and `Power`) when two or more batteries respond.
+- Appends each successful battery reading to `redodo_log.csv`, including timestamp, battery and pack measurements, status, temperatures, and cell voltages.
+- Disconnects cleanly on `Ctrl+C`; after a connection error, it drops the failed connection and attempts to reconnect after the scan cooldown.
 
 ## Requirements
 
@@ -69,8 +71,10 @@ Edit the top of `check_redodo.py` to adjust behavior:
 | Constant | Default | Description |
 | :--- | :--- | :--- |
 | `DEVICES_FILE` | `redodo_macs.txt` | Path to the MAC list next to `check_redodo.py` |
+| `CSV_LOG_FILE` | `redodo_log.csv` | CSV output path next to `check_redodo.py` |
 | `INTERVAL_SECONDS` | `1.0` | Polling interval in seconds |
 | `HISTORY_LEN` | `90` | Number of samples kept per sparkline (90 seconds at the 1-second interval) |
+| `RESCAN_COOLDOWN_SECONDS` | `15.0` | Delay before retrying discovery for an unavailable battery |
 
 Color thresholds:
 
@@ -82,3 +86,4 @@ Color thresholds:
 - **No response from a battery:** Close the Redodo smartphone app first; many BLE BMS modules accept only one active GATT connection at a time.
 - **Adapter stuck after repeated scans:** Restart BlueZ with `sudo systemctl restart bluetooth`.
 - **`TypeError` with `keep_alive`:** Ensure `bms_cls(ble_device=device)` is called without `keep_alive=True`.
+- **CSV log location:** The monitor creates or appends to `redodo_log.csv` in the same directory as `check_redodo.py`. Each successful update adds one row per battery.

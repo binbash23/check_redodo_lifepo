@@ -11,9 +11,9 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 - Reads battery names and MAC addresses from `redodo_macs.txt` in the same directory as `check_redodo.py` (supports `#` comments and blank lines).
 - Auto-detects the BMS protocol via `aiobmsble.utils.identify`.
 - Polls every `1.0` seconds (`INTERVAL_SECONDS`), keeping active connections open across loop iterations and rescanning for unavailable batteries every `15` seconds (`RESCAN_COOLDOWN_SECONDS`).
-- Displays ANSI-colored pack voltage, current, temperatures labeled as `Cell` and `MOS`, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode voltage, current, power, and per-cell sparkline histories (`HISTORY_LEN = 90`, 90 seconds).
+- Displays ANSI-colored pack voltage, current, temperatures labeled as `Cell` and `MOS`, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and per-battery voltage, current, power, and cell-voltage sparklines with current values and ranges (`HISTORY_LEN = 90`, 90 seconds). Current and power sparklines show absolute magnitudes; their numeric values and ranges remain signed.
 - Shows per-battery power and each battery's share of the combined absolute current.
-- Prints a parallel summary line (`Pack-Diff`, `Total Current`, and `Power`) and rolling graph histories for each total when two or more batteries respond, with charge/discharge ETA when enough capacity and current data are available.
+- Prints a parallel summary line (`Pack-Diff`, `Total Current`, and `Power`) plus rolling graph histories for total pack difference, current, and power when two or more batteries respond, with charge/discharge ETA when enough capacity and current data are available.
 - Warns about cell voltages below `3.000 V` or above `3.550 V`, cold charging below `2 °C`, MOS temperature above `55 °C`, and opposing battery currents (cross-current). Use `--bell` to ring the terminal bell when warnings appear.
 - Appends each successful battery reading to a daily CSV file (`redodo_log_YYYY-MM-DD.csv`), including timestamp, battery measurements, temperatures, and cell voltages. Logging can be disabled with `--no-log`.
 - Disconnects cleanly on `Ctrl+C`; after a connection error, it drops the failed connection and attempts to reconnect after the scan cooldown.

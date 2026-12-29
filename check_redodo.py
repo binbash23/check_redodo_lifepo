@@ -10,7 +10,7 @@ from bleak import BleakScanner
 
 DEVICES_FILE = Path(__file__).with_name("redodo_macs.txt")
 INTERVAL_SECONDS = 1.0
-HISTORY_LEN = 36
+HISTORY_LEN = 90
 SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
 RESET = "\033[0m"

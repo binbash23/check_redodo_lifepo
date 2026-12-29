@@ -22,9 +22,11 @@ CELL_HIGH_WARN_V = 3.550
 CHARGE_COLD_WARN_C = 2.0
 MOS_HIGH_WARN_C = 55.0
 
-SPARK_PREFIX_LEN = 14
+SPARK_PREFIX_LEN = 7
 RANGE_SUFFIX_LEN = 18
-LINE_WIDTH = SPARK_PREFIX_LEN + HISTORY_LEN + RANGE_SUFFIX_LEN
+CURRENT_SUFFIX_LEN = 11
+SPARK_SUFFIX_LEN = RANGE_SUFFIX_LEN + 5 + CURRENT_SUFFIX_LEN
+LINE_WIDTH = SPARK_PREFIX_LEN + HISTORY_LEN + SPARK_SUFFIX_LEN
 
 RESET = "\033[0m"
 BOLD = "\033[1m"
@@ -294,7 +296,11 @@ def render(
     errors: dict[str, str],
     v_hist: dict[str, deque[float]],
     a_hist: dict[str, deque[float]],
+    p_hist: dict[str, deque[float]],
     c_hist: dict[str, list[deque[float]]],
+    total_pack_diff_hist: deque[float],
+    total_current_hist: deque[float],
+    total_power_hist: deque[float],
     cycle: int,
     log_path: Path | None,
     bell: bool,
@@ -382,15 +388,30 @@ def render(
         vh = v_hist[mac]
         if vh:
             out.append(
-                f"  {DIM}V History  {RESET} {CYAN}{sparkline(vh)}{RESET}"
-                f"  {DIM}{min(vh):.3f}–{max(vh):.3f} V{RESET}"
+                f"    {DIM}V{RESET}  {CYAN}{sparkline(vh)}{RESET}"
+                f"  {RESET}{CYAN}{f'{vh[-1]:.3f} V':<{CURRENT_SUFFIX_LEN}}{RESET}"
+                f"{DIM}  │  "
+                f"{f'{min(vh):.3f}–{max(vh):.3f} V':<{RANGE_SUFFIX_LEN}}{RESET}"
             )
 
         ah = a_hist[mac]
         if ah:
+            abs_ah = deque(abs(value) for value in ah)
             out.append(
-                f"  {DIM}I History  {RESET} {YELLOW}{sparkline(ah)}{RESET}"
-                f"  {DIM}{min(ah):+.2f}–{max(ah):+.2f} A{RESET}"
+                f"    {DIM}I{RESET}  {YELLOW}{sparkline(abs_ah)}{RESET}"
+                f"  {RESET}{YELLOW}{f'{ah[-1]:+.2f} A':<{CURRENT_SUFFIX_LEN}}{RESET}"
+                f"{DIM}  │  "
+                f"{f'{min(ah):+.2f}–{max(ah):+.2f} A':<{RANGE_SUFFIX_LEN}}{RESET}"
+            )
+
+        ph = p_hist[mac]
+        if ph:
+            abs_ph = deque(abs(value) for value in ph)
+            out.append(
+                f"    {DIM}P{RESET}  {CYAN}{sparkline(abs_ph)}{RESET}"
+                f"  {RESET}{CYAN}{f'{ph[-1]:+.1f} W':<{CURRENT_SUFFIX_LEN}}{RESET}"
+                f"{DIM}  │  "
+                f"{f'{min(ph):+.1f}–{max(ph):+.1f} W':<{RANGE_SUFFIX_LEN}}{RESET}"
             )
 
         cell_histories = c_hist[mac]
@@ -406,11 +427,16 @@ def render(
                 if cell_warn:
                     tag = "low" if cur_v < CELL_LOW_WARN_V else "high"
                     active_warnings.append(f"{name} Z{idx}: {cur_v:.3f}V ({tag})")
-                v_label = f"{RED}{cur_v:.3f}V{RESET}" if cell_warn else f"{cur_v:.3f}V"
+                v_label = f"{cur_v:.3f} V"
+                if cell_warn:
+                    v_label = f"{RED}{v_label:<{CURRENT_SUFFIX_LEN}}{RESET}"
+                else:
+                    v_label = f"{v_label:<{CURRENT_SUFFIX_LEN}}"
                 out.append(
-                    f"    {DIM}Z{idx}{RESET} {v_label} "
+                    f"    {DIM}Z{idx}{RESET} "
                     f"{GREEN}{sparkline(ch, low=c_low, high=c_high)}{RESET}"
-                    f"  {DIM}{min(ch):.3f}–{max(ch):.3f} V{RESET}"
+                    f"  {v_label}{DIM}  │  "
+                    f"{f'{min(ch):.3f}–{max(ch):.3f} V':<{RANGE_SUFFIX_LEN}}{RESET}"
                 )
 
         if mac in errors:
@@ -432,6 +458,30 @@ def render(
             total_parts.append(f"{YELLOW}Cross-current{RESET}")
             active_warnings.append("cross-current between packs")
         out.append("  │  ".join(total_parts))
+
+    if total_pack_diff_hist:
+        out.append(
+            f"   {DIM}ΔV{RESET}  {CYAN}{sparkline(total_pack_diff_hist)}{RESET}"
+            f"  {RESET}{CYAN}{f'{total_pack_diff_hist[-1]:.0f} mV':<{CURRENT_SUFFIX_LEN}}{RESET}"
+            f"{DIM}  │  "
+            f"{f'{min(total_pack_diff_hist):.0f}–{max(total_pack_diff_hist):.0f} mV':<{RANGE_SUFFIX_LEN}}{RESET}"
+        )
+    if total_current_hist:
+        abs_total_current = deque(abs(value) for value in total_current_hist)
+        out.append(
+            f"   {DIM}ΣI{RESET}  {YELLOW}{sparkline(abs_total_current)}{RESET}"
+            f"  {RESET}{YELLOW}{f'{total_current_hist[-1]:+.2f} A':<{CURRENT_SUFFIX_LEN}}{RESET}"
+            f"{DIM}  │  "
+            f"{f'{min(total_current_hist):+.2f}–{max(total_current_hist):+.2f} A':<{RANGE_SUFFIX_LEN}}{RESET}"
+        )
+    if total_power_hist:
+        abs_total_power = deque(abs(value) for value in total_power_hist)
+        out.append(
+            f"   {DIM}ΣP{RESET}  {CYAN}{sparkline(abs_total_power)}{RESET}"
+            f"  {RESET}{CYAN}{f'{total_power_hist[-1]:+.1f} W':<{CURRENT_SUFFIX_LEN}}{RESET}"
+            f"{DIM}  │  "
+            f"{f'{min(total_power_hist):+.1f}–{max(total_power_hist):+.1f} W':<{RANGE_SUFFIX_LEN}}{RESET}"
+        )
 
     if active_warnings:
         bell_char = "\a" if bell else ""
@@ -459,7 +509,11 @@ async def main() -> None:
     latest: dict[str, dict] = {}
     v_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
     a_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
+    p_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
     c_hist: dict[str, list[deque[float]]] = {mac: [] for mac in target_macs}
+    total_pack_diff_hist: deque[float] = deque(maxlen=HISTORY_LEN)
+    total_current_hist: deque[float] = deque(maxlen=HISTORY_LEN)
+    total_power_hist: deque[float] = deque(maxlen=HISTORY_LEN)
     cycle = 0
 
     try:
@@ -523,6 +577,13 @@ async def main() -> None:
                             v_hist[mac].append(float(data["voltage"]))
                         if isinstance(data.get("current"), (int, float)):
                             a_hist[mac].append(float(data["current"]))
+                        if (
+                            isinstance(data.get("voltage"), (int, float))
+                            and isinstance(data.get("current"), (int, float))
+                        ):
+                            p_hist[mac].append(
+                                float(data["voltage"]) * float(data["current"])
+                            )
 
                         cells = data.get("cell_voltages", [])
                         if cells:
@@ -540,13 +601,39 @@ async def main() -> None:
                         except Exception:
                             pass
 
+                total_voltages = [
+                    float(latest[mac]["voltage"])
+                    for mac in target_macs
+                    if mac in latest
+                    and isinstance(latest[mac].get("voltage"), (int, float))
+                ]
+                total_currents = [
+                    float(latest[mac]["current"])
+                    for mac in target_macs
+                    if mac in latest
+                    and isinstance(latest[mac].get("current"), (int, float))
+                ]
+                if len(total_voltages) >= 2:
+                    total_pack_diff_hist.append(
+                        round((max(total_voltages) - min(total_voltages)) * 1000)
+                    )
+                    total_current = sum(total_currents)
+                    total_current_hist.append(total_current)
+                    total_power_hist.append(
+                        total_current * (sum(total_voltages) / len(total_voltages))
+                    )
+
                 render(
                     target_macs,
                     latest,
                     errors,
                     v_hist,
                     a_hist,
+                    p_hist,
                     c_hist,
+                    total_pack_diff_hist,
+                    total_current_hist,
+                    total_power_hist,
                     cycle,
                     log_path,
                     args.bell,

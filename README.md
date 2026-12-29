@@ -11,7 +11,8 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 - Reads battery names and MAC addresses from `redodo_macs.txt` in the same directory as `check_redodo.py` (supports `#` comments and blank lines).
 - Auto-detects the BMS protocol via `aiobmsble.utils.identify`.
 - Polls every `1.0` seconds (`INTERVAL_SECONDS`), keeping active connections open across loop iterations and rescanning for unavailable batteries every `15` seconds (`RESCAN_COOLDOWN_SECONDS`).
-- Displays ANSI-colored pack voltage, current, temperature, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode sparkline histories (`HISTORY_LEN = 90`, 90 seconds) sharing a common per-battery min/max scale across cells.
+- Displays ANSI-colored pack voltage, current, temperatures labeled as `Cell` and `MOS`, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode sparkline histories (`HISTORY_LEN = 90`, 90 seconds) sharing a common per-battery min/max scale across cells.
+- Shows per-battery power and each battery's share of the combined absolute current.
 - Prints a parallel summary line (`Pack-Diff`, `Total Current`, and `Power`) when two or more batteries respond.
 - Appends each successful battery reading to `redodo_log.csv`, including timestamp, battery and pack measurements, status, temperatures, and cell voltages.
 - Disconnects cleanly on `Ctrl+C`; after a connection error, it drops the failed connection and attempts to reconnect after the scan cooldown.

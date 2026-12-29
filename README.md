@@ -13,8 +13,9 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 - Polls every `1.0` seconds (`INTERVAL_SECONDS`), keeping active connections open across loop iterations and rescanning for unavailable batteries every `15` seconds (`RESCAN_COOLDOWN_SECONDS`).
 - Displays ANSI-colored pack voltage, current, temperatures labeled as `Cell` and `MOS`, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode sparkline histories (`HISTORY_LEN = 90`, 90 seconds) sharing a common per-battery min/max scale across cells.
 - Shows per-battery power and each battery's share of the combined absolute current.
-- Prints a parallel summary line (`Pack-Diff`, `Total Current`, and `Power`) when two or more batteries respond.
-- Appends each successful battery reading to `redodo_log.csv`, including timestamp, battery and pack measurements, status, temperatures, and cell voltages.
+- Prints a parallel summary line (`Pack-Diff`, `Total Current`, and `Power`) when two or more batteries respond, with charge/discharge ETA when enough capacity and current data are available.
+- Warns about cell voltages below `3.000 V` or above `3.550 V`, cold charging below `2 °C`, MOS temperature above `55 °C`, and opposing battery currents (cross-current). Use `--bell` to ring the terminal bell when warnings appear.
+- Appends each successful battery reading to a daily CSV file (`redodo_log_YYYY-MM-DD.csv`), including timestamp, battery measurements, temperatures, and cell voltages. Logging can be disabled with `--no-log`.
 - Disconnects cleanly on `Ctrl+C`; after a connection error, it drops the failed connection and attempts to reconnect after the scan cooldown.
 
 ## Requirements
@@ -63,6 +64,13 @@ source ~/redodo-venv/bin/activate
 python3 check_redodo.py
 ```
 
+Optional command-line flags:
+
+```bash
+python3 check_redodo.py --no-log  # disable daily CSV logging
+python3 check_redodo.py --bell    # ring the terminal bell on warnings
+```
+
 Press `Ctrl+C` to stop the loop and close the Bluetooth connections cleanly.
 
 ## Configuration Constants
@@ -72,7 +80,7 @@ Edit the top of `check_redodo.py` to adjust behavior:
 | Constant | Default | Description |
 | :--- | :--- | :--- |
 | `DEVICES_FILE` | `redodo_macs.txt` | Path to the MAC list next to `check_redodo.py` |
-| `CSV_LOG_FILE` | `redodo_log.csv` | CSV output path next to `check_redodo.py` |
+| `CSV_LOG_PREFIX` | `redodo_log` | Prefix for daily CSV logs saved next to `check_redodo.py` |
 | `INTERVAL_SECONDS` | `1.0` | Polling interval in seconds |
 | `HISTORY_LEN` | `90` | Number of samples kept per sparkline (90 seconds at the 1-second interval) |
 | `RESCAN_COOLDOWN_SECONDS` | `15.0` | Delay before retrying discovery for an unavailable battery |
@@ -81,10 +89,13 @@ Color thresholds:
 
 - Cell delta and `Pack-Diff`: green `<= 10 mV`, yellow `<= 25 mV`, red `> 25 mV`
 - SoC bar: green `>= 40 %`, yellow `>= 20 %`, red `< 20 %`
+- Cell voltage warnings: below `3.000 V` or above `3.550 V`
+- Cold-charge warning: cell temperature below `2 °C` while charging
+- MOS temperature warning: above `55 °C`
 
 ## Troubleshooting
 
 - **No response from a battery:** Close the Redodo smartphone app first; many BLE BMS modules accept only one active GATT connection at a time.
 - **Adapter stuck after repeated scans:** Restart BlueZ with `sudo systemctl restart bluetooth`.
 - **`TypeError` with `keep_alive`:** Ensure `bms_cls(ble_device=device)` is called without `keep_alive=True`.
-- **CSV log location:** The monitor creates or appends to `redodo_log.csv` in the same directory as `check_redodo.py`. Each successful update adds one row per battery.
+- **CSV log location:** The monitor creates or appends to a date-stamped `redodo_log_YYYY-MM-DD.csv` in the same directory as `check_redodo.py`; use `--no-log` to disable logging.

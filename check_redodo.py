@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 from collections import deque
 from contextlib import AsyncExitStack
@@ -10,11 +11,16 @@ from aiobmsble.utils import identify
 from bleak import BleakScanner
 
 DEVICES_FILE = Path(__file__).with_name("redodo_macs.txt")
-CSV_LOG_FILE = Path(__file__).with_name("redodo_log.csv")
+CSV_LOG_PREFIX = "redodo_log"
 INTERVAL_SECONDS = 1.0
 HISTORY_LEN = 90
 RESCAN_COOLDOWN_SECONDS = 15.0
 SPARK_CHARS = "▁▂▃▄▅▆▇█"
+
+CELL_LOW_WARN_V = 3.000
+CELL_HIGH_WARN_V = 3.550
+CHARGE_COLD_WARN_C = 2.0
+MOS_HIGH_WARN_C = 55.0
 
 SPARK_PREFIX_LEN = 14
 RANGE_SUFFIX_LEN = 18
@@ -48,6 +54,26 @@ CSV_FIELDS = [
 ]
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Redodo 12V Parallel-Monitor")
+    parser.add_argument(
+        "--no-log",
+        action="store_true",
+        help="disable daily CSV logging",
+    )
+    parser.add_argument(
+        "--bell",
+        action="store_true",
+        help="ring terminal bell when a threshold warning triggers",
+    )
+    return parser.parse_args()
+
+
+def daily_csv_path(now: datetime | None = None) -> Path:
+    stamp = (now or datetime.now()).strftime("%Y-%m-%d")
+    return Path(__file__).with_name(f"{CSV_LOG_PREFIX}_{stamp}.csv")
+
+
 def load_devices(path: Path) -> dict[str, str]:
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
@@ -79,6 +105,17 @@ def format_window(seconds: float, points: int) -> str:
     return f"{secs}s"
 
 
+def format_duration_hours(hours: float) -> str:
+    total_mins = max(1, round(hours * 60))
+    days, rem_mins = divmod(total_mins, 24 * 60)
+    hrs, mins = divmod(rem_mins, 60)
+    if days > 0:
+        return f"{days}d {hrs}h"
+    if hrs > 0:
+        return f"{hrs}h {mins:02d}m"
+    return f"{mins}m"
+
+
 def extract_temps(data: dict) -> list[float]:
     raw_temps = data.get("temperatures") or data.get("temp_values") or []
     vals: list[float] = []
@@ -99,18 +136,25 @@ def extract_temps(data: dict) -> list[float]:
     return vals
 
 
-def format_temps(data: dict) -> str:
+def format_temps(data: dict, current: float | None) -> tuple[str, list[str]]:
     vals = extract_temps(data)
+    warnings: list[str] = []
     if not vals:
-        return "Cell - / MOS - °C"
-    if len(vals) == 1:
-        return f"Cell {vals[0]:.1f} °C"
+        return "Cell - / MOS - °C", warnings
+
     labels = ["Cell", "MOS"]
-    parts = [
-        f"{labels[i] if i < len(labels) else f'T{i + 1}'} {v:.1f}"
-        for i, v in enumerate(vals)
-    ]
-    return " / ".join(parts) + " °C"
+    parts: list[str] = []
+    for i, v in enumerate(vals):
+        label = labels[i] if i < len(labels) else f"T{i + 1}"
+        text = f"{label} {v:.1f}"
+        if i == 0 and isinstance(current, (int, float)) and current > 0.2 and v < CHARGE_COLD_WARN_C:
+            text = f"{RED}{text}{RESET}"
+            warnings.append(f"cold charge {v:.1f} °C")
+        elif i == 1 and v > MOS_HIGH_WARN_C:
+            text = f"{RED}{text}{RESET}"
+            warnings.append(f"MOS high {v:.1f} °C")
+        parts.append(text)
+    return " / ".join(parts) + " °C", warnings
 
 
 def append_csv_row(path: Path, timestamp: str, name: str, mac: str, data: dict) -> None:
@@ -192,6 +236,44 @@ def sparkline(
     return f"{pad}{''.join(chars)}"
 
 
+def compute_eta_label(
+    target_macs: dict[str, str],
+    latest: dict[str, dict],
+    a_hist: dict[str, deque[float]],
+) -> str | None:
+    smoothed_total = 0.0
+    has_current = False
+    remaining_ah = 0.0
+    missing_to_full_ah = 0.0
+
+    for mac in target_macs:
+        data = latest.get(mac)
+        if not data:
+            continue
+        hist = a_hist.get(mac)
+        if hist:
+            smoothed_total += sum(hist) / len(hist)
+            has_current = True
+        elif isinstance(data.get("current"), (int, float)):
+            smoothed_total += float(data["current"])
+            has_current = True
+
+        charge_ah = data.get("cycle_charge")
+        design_ah = data.get("design_capacity")
+        if isinstance(charge_ah, (int, float)):
+            remaining_ah += float(charge_ah)
+            if isinstance(design_ah, (int, float)):
+                missing_to_full_ah += max(0.0, float(design_ah) - float(charge_ah))
+
+    if not has_current or abs(smoothed_total) < 0.2:
+        return None
+    if smoothed_total < 0 and remaining_ah > 0:
+        return f"ETA empty: {format_duration_hours(remaining_ah / abs(smoothed_total))}"
+    if smoothed_total > 0 and missing_to_full_ah > 0:
+        return f"ETA full: {format_duration_hours(missing_to_full_ah / smoothed_total)}"
+    return None
+
+
 async def discover_targets(
     target_macs: dict[str, str], timeout: float = 3.0
 ) -> dict[str, tuple[object, object]]:
@@ -214,6 +296,8 @@ def render(
     a_hist: dict[str, deque[float]],
     c_hist: dict[str, list[deque[float]]],
     cycle: int,
+    log_path: Path | None,
+    bell: bool,
 ) -> None:
     width = LINE_WIDTH
     sep = "─" * width
@@ -232,6 +316,7 @@ def render(
 
     voltages: list[float] = []
     currents: list[float] = []
+    active_warnings: list[str] = []
     total_abs_current = sum(
         abs(float(latest[m]["current"]))
         for m in target_macs
@@ -261,7 +346,9 @@ def render(
 
         v_str = f"{voltage:>6.3f} V" if isinstance(voltage, (int, float)) else "     - V"
         a_str = f"{current:>+6.2f} A" if isinstance(current, (int, float)) else "     - A"
-        t_str = format_temps(data)
+        t_str, t_warns = format_temps(data, float(current) if isinstance(current, (int, float)) else None)
+        for warn in t_warns:
+            active_warnings.append(f"{name}: {warn}")
 
         out.append(
             f"{BOLD}{name:<13}{RESET} {v_str}  │  {a_str}  │  {t_str}  │  {soc_bar(soc)}"
@@ -315,8 +402,13 @@ def render(
             out.append(f"  {DIM}Cells      {RESET} Current delta: {color_delta(delta_mv)}")
             for idx, ch in enumerate(cell_histories, start=1):
                 cur_v = cells[idx - 1] if idx - 1 < len(cells) else ch[-1]
+                cell_warn = cur_v < CELL_LOW_WARN_V or cur_v > CELL_HIGH_WARN_V
+                if cell_warn:
+                    tag = "low" if cur_v < CELL_LOW_WARN_V else "high"
+                    active_warnings.append(f"{name} Z{idx}: {cur_v:.3f}V ({tag})")
+                v_label = f"{RED}{cur_v:.3f}V{RESET}" if cell_warn else f"{cur_v:.3f}V"
                 out.append(
-                    f"    {DIM}Z{idx}{RESET} {cur_v:.3f}V "
+                    f"    {DIM}Z{idx}{RESET} {v_label} "
                     f"{GREEN}{sparkline(ch, low=c_low, high=c_high)}{RESET}"
                     f"  {DIM}{min(ch):.3f}–{max(ch):.3f} V{RESET}"
                 )
@@ -328,17 +420,30 @@ def render(
     if len(voltages) >= 2:
         pack_diff_mv = round((max(voltages) - min(voltages)) * 1000)
         total_current = sum(currents) if currents else 0.0
-        out.append(
-            f"{BOLD}{'Total':<13}{RESET} Pack-Diff: {color_delta(pack_diff_mv)}"
-            f"  │  Total Current: {total_current:>+6.2f} A"
-            f"  │  Power: {total_current * (sum(voltages) / len(voltages)):>+7.1f} W"
-        )
+        total_parts = [
+            f"{BOLD}{'Total':<13}{RESET} Pack-Diff: {color_delta(pack_diff_mv)}",
+            f"Total Current: {total_current:>+6.2f} A",
+            f"Power: {total_current * (sum(voltages) / len(voltages)):>+7.1f} W",
+        ]
+        eta_label = compute_eta_label(target_macs, latest, a_hist)
+        if eta_label:
+            total_parts.append(eta_label)
+        if any(c > 0.2 for c in currents) and any(c < -0.2 for c in currents):
+            total_parts.append(f"{YELLOW}Cross-current{RESET}")
+            active_warnings.append("cross-current between packs")
+        out.append("  │  ".join(total_parts))
 
-    out.append(f"{DIM}Log: {CSV_LOG_FILE.name}  |  Exit with Ctrl+C (cleanly disconnects BLE){RESET}")
+    if active_warnings:
+        bell_char = "\a" if bell else ""
+        out.append(f"{bell_char}{RED}! Warning: {' | '.join(active_warnings)}{RESET}")
+
+    log_label = f"Log: {log_path.name}" if log_path is not None else "Log: disabled (--no-log)"
+    out.append(f"{DIM}{log_label}  |  Exit with Ctrl+C (cleanly disconnects BLE){RESET}")
     print(CLEAR_SCREEN + "\n".join(out), flush=True)
 
 
 async def main() -> None:
+    args = parse_args()
     try:
         target_macs = load_devices(DEVICES_FILE)
     except FileNotFoundError as exc:
@@ -362,7 +467,9 @@ async def main() -> None:
             while True:
                 cycle += 1
                 started = time.monotonic()
-                sample_ts = datetime.now().isoformat(timespec="seconds")
+                now_dt = datetime.now()
+                sample_ts = now_dt.isoformat(timespec="seconds")
+                log_path = None if args.no_log else daily_csv_path(now_dt)
                 errors: dict[str, str] = {}
 
                 due_missing = {
@@ -410,7 +517,8 @@ async def main() -> None:
                     try:
                         data = await bms.update()
                         latest[mac] = data
-                        append_csv_row(CSV_LOG_FILE, sample_ts, name, mac, data)
+                        if log_path is not None:
+                            append_csv_row(log_path, sample_ts, name, mac, data)
                         if isinstance(data.get("voltage"), (int, float)):
                             v_hist[mac].append(float(data["voltage"]))
                         if isinstance(data.get("current"), (int, float)):
@@ -432,7 +540,17 @@ async def main() -> None:
                         except Exception:
                             pass
 
-                render(target_macs, latest, errors, v_hist, a_hist, c_hist, cycle)
+                render(
+                    target_macs,
+                    latest,
+                    errors,
+                    v_hist,
+                    a_hist,
+                    c_hist,
+                    cycle,
+                    log_path,
+                    args.bell,
+                )
 
                 elapsed = time.monotonic() - started
                 await asyncio.sleep(max(0.05, INTERVAL_SECONDS - elapsed))

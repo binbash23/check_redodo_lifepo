@@ -4,7 +4,7 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 
 ## Screenshot
 
-![Redodo battery monitor](pictures/screenshot_redodo_monitor_01)
+![Redodo battery monitor](pictures/screenshot_redodo_monitor_01.png)
 
 ## Features
 

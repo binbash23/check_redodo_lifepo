@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
 from contextlib import AsyncExitStack
+import csv
 from datetime import datetime
 from pathlib import Path
 import time
@@ -9,9 +10,15 @@ from aiobmsble.utils import identify
 from bleak import BleakScanner
 
 DEVICES_FILE = Path(__file__).with_name("redodo_macs.txt")
+CSV_LOG_FILE = Path(__file__).with_name("redodo_log.csv")
 INTERVAL_SECONDS = 1.0
 HISTORY_LEN = 90
+RESCAN_COOLDOWN_SECONDS = 15.0
 SPARK_CHARS = "▁▂▃▄▅▆▇█"
+
+SPARK_PREFIX_LEN = 14
+RANGE_SUFFIX_LEN = 18
+LINE_WIDTH = SPARK_PREFIX_LEN + HISTORY_LEN + RANGE_SUFFIX_LEN
 
 RESET = "\033[0m"
 BOLD = "\033[1m"
@@ -21,6 +28,24 @@ YELLOW = "\033[33m"
 RED = "\033[31m"
 CYAN = "\033[36m"
 CLEAR_SCREEN = "\033[2J\033[H"
+
+CSV_FIELDS = [
+    "timestamp",
+    "name",
+    "mac",
+    "voltage_v",
+    "current_a",
+    "power_w",
+    "soc_pct",
+    "cycle_charge_ah",
+    "design_capacity_ah",
+    "cycles",
+    "heater",
+    "balancer",
+    "temps_c",
+    "delta_mv",
+    "cell_voltages_v",
+]
 
 
 def load_devices(path: Path) -> dict[str, str]:
@@ -45,13 +70,16 @@ def format_interval(seconds: float) -> str:
 
 
 def format_window(seconds: float, points: int) -> str:
-    total = seconds * points
-    if total >= 60 and total % 60 == 0:
-        return f"{int(total // 60)} min"
-    return f"{total:g}s"
+    total = round(seconds * points)
+    mins, secs = divmod(total, 60)
+    if mins and secs:
+        return f"{mins}m {secs}s"
+    if mins:
+        return f"{mins} min"
+    return f"{secs}s"
 
 
-def format_temps(data: dict) -> str:
+def extract_temps(data: dict) -> list[float]:
     raw_temps = data.get("temperatures") or data.get("temp_values") or []
     vals: list[float] = []
     for entry in raw_temps:
@@ -68,9 +96,52 @@ def format_temps(data: dict) -> str:
                     vals.append(float(entry))
                 except (TypeError, ValueError):
                     pass
+    return vals
+
+
+def format_temps(data: dict) -> str:
+    vals = extract_temps(data)
     if not vals:
         return "      - °C"
     return " / ".join(f"{v:.1f}" for v in vals) + " °C"
+
+
+def append_csv_row(path: Path, timestamp: str, name: str, mac: str, data: dict) -> None:
+    file_exists = path.exists() and path.stat().st_size > 0
+    voltage = data.get("voltage")
+    current = data.get("current")
+    power = (
+        round(float(voltage) * float(current), 3)
+        if isinstance(voltage, (int, float)) and isinstance(current, (int, float))
+        else ""
+    )
+    cells = data.get("cell_voltages") or []
+    delta_mv = round((max(cells) - min(cells)) * 1000) if cells else ""
+    temps = extract_temps(data)
+
+    row = {
+        "timestamp": timestamp,
+        "name": name,
+        "mac": mac,
+        "voltage_v": voltage if voltage is not None else "",
+        "current_a": current if current is not None else "",
+        "power_w": power,
+        "soc_pct": data.get("battery_level", ""),
+        "cycle_charge_ah": data.get("cycle_charge", ""),
+        "design_capacity_ah": data.get("design_capacity", ""),
+        "cycles": data.get("cycles", ""),
+        "heater": data.get("heater", ""),
+        "balancer": data.get("balancer", ""),
+        "temps_c": ";".join(f"{t:.1f}" for t in temps),
+        "delta_mv": delta_mv,
+        "cell_voltages_v": ";".join(f"{v:.3f}" for v in cells),
+    }
+
+    with path.open("a", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow(row)
 
 
 def format_flag(label: str, state: bool | None, active_color: str = YELLOW) -> str:
@@ -145,15 +216,18 @@ def render(
     c_hist: dict[str, list[deque[float]]],
     cycle: int,
 ) -> None:
-    width = 82
+    width = LINE_WIDTH
     sep = "─" * width
     now = datetime.now().strftime("%H:%M:%S")
     interval_label = format_interval(INTERVAL_SECONDS)
     window_label = format_window(INTERVAL_SECONDS, HISTORY_LEN)
 
+    title = "Redodo 12V Parallel-Monitor"
+    meta = f"{now}  |  Lauf #{cycle}  |  Takt {interval_label} ({window_label})"
+    header_gap = " " * max(2, width - len(title) - len(meta))
+
     out: list[str] = [
-        f"{BOLD}{CYAN}Redodo 12V Parallel-Monitor{RESET}"
-        f"{' ' * 10}{DIM}{now}  |  Lauf #{cycle}  |  Takt {interval_label} ({window_label}){RESET}",
+        f"{BOLD}{CYAN}{title}{RESET}{header_gap}{DIM}{meta}{RESET}",
         "═" * width,
     ]
 
@@ -247,7 +321,7 @@ def render(
             f"  │  Leistung: {total_current * (sum(voltages) / len(voltages)):>+7.1f} W"
         )
 
-    out.append(f"{DIM}Beenden mit Strg+C (trennt BLE sauber){RESET}")
+    out.append(f"{DIM}Log: {CSV_LOG_FILE.name}  |  Beenden mit Strg+C (trennt BLE sauber){RESET}")
     print(CLEAR_SCREEN + "\n".join(out), flush=True)
 
 
@@ -263,6 +337,7 @@ async def main() -> None:
         return
 
     active_bms: dict[str, object] = {}
+    last_scan_attempt: dict[str, float] = {}
     latest: dict[str, dict] = {}
     v_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
     a_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
@@ -274,29 +349,55 @@ async def main() -> None:
             while True:
                 cycle += 1
                 started = time.monotonic()
+                sample_ts = datetime.now().isoformat(timespec="seconds")
                 errors: dict[str, str] = {}
 
-                missing = {m: n for m, n in target_macs.items() if m not in active_bms}
-                if missing:
-                    found = await discover_targets(missing, timeout=3.0)
+                due_missing = {
+                    m: n
+                    for m, n in target_macs.items()
+                    if m not in active_bms
+                    and (
+                        m not in last_scan_attempt
+                        or started - last_scan_attempt[m] >= RESCAN_COOLDOWN_SECONDS
+                    )
+                }
+                if due_missing:
+                    for m in due_missing:
+                        last_scan_attempt[m] = started
+                    found = await discover_targets(due_missing, timeout=3.0)
                     for mac, (device, bms_cls) in found.items():
                         try:
                             bms = await stack.enter_async_context(
                                 bms_cls(ble_device=device)
                             )
                             active_bms[mac] = bms
+                            last_scan_attempt.pop(mac, None)
                         except (BMSError, OSError) as exc:
                             errors[mac] = f"Verbindungsaufbau fehlgeschlagen ({exc})"
 
-                for mac in target_macs:
+                for mac, name in target_macs.items():
                     bms = active_bms.get(mac)
                     if bms is None:
-                        errors.setdefault(mac, f"nicht erreichbar ({mac})")
+                        if mac not in errors:
+                            remaining = max(
+                                0,
+                                round(
+                                    RESCAN_COOLDOWN_SECONDS
+                                    - (started - last_scan_attempt.get(mac, started))
+                                ),
+                            )
+                            if remaining > 0:
+                                errors[mac] = (
+                                    f"nicht erreichbar ({mac}) – nächster Scan in {remaining}s"
+                                )
+                            else:
+                                errors[mac] = f"nicht erreichbar ({mac})"
                         continue
 
                     try:
                         data = await bms.update()
                         latest[mac] = data
+                        append_csv_row(CSV_LOG_FILE, sample_ts, name, mac, data)
                         if isinstance(data.get("voltage"), (int, float)):
                             v_hist[mac].append(float(data["voltage"]))
                         if isinstance(data.get("current"), (int, float)):
@@ -312,6 +413,7 @@ async def main() -> None:
                     except (BMSError, OSError) as exc:
                         errors[mac] = str(exc)
                         active_bms.pop(mac, None)
+                        last_scan_attempt[mac] = time.monotonic()
                         try:
                             await bms.disconnect()
                         except Exception:

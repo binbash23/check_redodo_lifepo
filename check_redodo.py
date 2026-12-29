@@ -102,8 +102,15 @@ def extract_temps(data: dict) -> list[float]:
 def format_temps(data: dict) -> str:
     vals = extract_temps(data)
     if not vals:
-        return "      - °C"
-    return " / ".join(f"{v:.1f}" for v in vals) + " °C"
+        return "Cell - / MOS - °C"
+    if len(vals) == 1:
+        return f"Cell {vals[0]:.1f} °C"
+    labels = ["Cell", "MOS"]
+    parts = [
+        f"{labels[i] if i < len(labels) else f'T{i + 1}'} {v:.1f}"
+        for i, v in enumerate(vals)
+    ]
+    return " / ".join(parts) + " °C"
 
 
 def append_csv_row(path: Path, timestamp: str, name: str, mac: str, data: dict) -> None:
@@ -142,14 +149,6 @@ def append_csv_row(path: Path, timestamp: str, name: str, mac: str, data: dict) 
         if not file_exists:
             writer.writeheader()
         writer.writerow(row)
-
-
-def format_flag(label: str, state: bool | None, active_color: str = YELLOW) -> str:
-    if state is None:
-        return f"{DIM}{label}: -{RESET}"
-    if state:
-        return f"{label}: {active_color}ON{RESET}"
-    return f"{label}: {DIM}OFF{RESET}"
 
 
 def color_delta(delta_mv: int) -> str:
@@ -233,6 +232,11 @@ def render(
 
     voltages: list[float] = []
     currents: list[float] = []
+    total_abs_current = sum(
+        abs(float(latest[m]["current"]))
+        for m in target_macs
+        if m in latest and isinstance(latest[m].get("current"), (int, float))
+    )
 
     for mac, name in target_macs.items():
         data = latest.get(mac)
@@ -249,8 +253,6 @@ def render(
         cycles = data.get("cycles")
         charge_ah = data.get("cycle_charge")
         design_ah = data.get("design_capacity")
-        heater = data.get("heater")
-        balancer = data.get("balancer")
 
         if isinstance(voltage, (int, float)):
             voltages.append(float(voltage))
@@ -273,10 +275,21 @@ def render(
             ah_str = "- Ah"
 
         cyc_str = f"{cycles}" if isinstance(cycles, int) else "-"
+        if isinstance(voltage, (int, float)) and isinstance(current, (int, float)):
+            power_str = f"{float(voltage) * float(current):>+7.1f} W"
+        else:
+            power_str = "      - W"
+
+        if isinstance(current, (int, float)) and total_abs_current > 0.01:
+            share_pct = abs(float(current)) / total_abs_current * 100.0
+            share_str = f"{share_pct:>3.0f} %"
+        else:
+            share_str = "  - %"
+
         out.append(
             f"  {DIM}Status     {RESET} {ah_str}  │  Cycles: {cyc_str}"
-            f"  │  {format_flag('Heater', heater, YELLOW)}"
-            f"  │  {format_flag('Balancer', balancer, CYAN)}"
+            f"  │  Power: {power_str}"
+            f"  │  Share: {share_str}"
         )
 
         vh = v_hist[mac]

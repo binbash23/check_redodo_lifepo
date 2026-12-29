@@ -2,12 +2,16 @@
 
 Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFePO4 batteries on Ubuntu using `aiobmsble` and `bleak`.
 
+## Screenshot
+
+![Redodo battery monitor](pictures/screenshot_redodo_monitor_01)
+
 ## Features
 
 - Reads battery names and MAC addresses from `redodo_macs.txt` in the same directory as `check_redodo.py` (supports `#` comments and blank lines).
 - Auto-detects the BMS protocol via `aiobmsble.utils.identify`.
-- Polls every `5.0` seconds (`INTERVAL_SECONDS`) and keeps connections open across loop iterations using `AsyncExitStack`, reconnecting only when an error occurs.
-- Displays ANSI-colored pack voltage, current, temperature, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode sparkline histories (`HISTORY_LEN = 36`, 3 minutes at a 5 s interval) sharing a common per-battery min/max scale across cells.
+- Polls every `1.0` seconds (`INTERVAL_SECONDS`) and keeps connections open across loop iterations using `AsyncExitStack`, reconnecting only when an error occurs.
+- Displays ANSI-colored pack voltage, current, temperature, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and Unicode sparkline histories (`HISTORY_LEN = 90`, 90 seconds) sharing a common per-battery min/max scale across cells.
 - Prints a parallel summary line (`Pack-Diff`, `Summenstrom`, and `Leistung`) when two or more batteries respond.
 
 ## Requirements
@@ -65,8 +69,8 @@ Edit the top of `check_redodo.py` to adjust behavior:
 | Constant | Default | Description |
 | :--- | :--- | :--- |
 | `DEVICES_FILE` | `redodo_macs.txt` | Path to the MAC list next to `check_redodo.py` |
-| `INTERVAL_SECONDS` | `5.0` | Polling interval in seconds |
-| `HISTORY_LEN` | `36` | Number of samples kept per sparkline |
+| `INTERVAL_SECONDS` | `1.0` | Polling interval in seconds |
+| `HISTORY_LEN` | `90` | Number of samples kept per sparkline (90 seconds at the 1-second interval) |
 
 Color thresholds:
 

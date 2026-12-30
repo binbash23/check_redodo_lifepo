@@ -264,12 +264,26 @@ def color_delta(delta_mv: int) -> str:
     return f"{RED}{delta_mv:>3d} mV{RESET}"
 
 
+def soc_color_code(soc_pct: float) -> str:
+    red = (255, 0, 0)
+    yellow = (255, 255, 0)
+    green = (0, 255, 0)
+    if soc_pct <= 50:
+        start, end = red, yellow
+        ratio = soc_pct / 50
+    else:
+        start, end = yellow, green
+        ratio = (soc_pct - 50) / 50
+    rgb = tuple(round(a + (b - a) * ratio) for a, b in zip(start, end))
+    return f"\033[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+
+
 def soc_bar(soc: int | float | None, width: int = 16) -> str:
     if soc is None:
         return f"{DIM}{'░' * width}   - %{RESET}"
     clamped = max(0.0, min(100.0, float(soc)))
     filled = round((clamped / 100.0) * width)
-    color = GREEN if clamped >= 40 else (YELLOW if clamped >= 20 else RED)
+    color = soc_color_code(clamped)
     bar = f"{color}{'█' * filled}{DIM}{'░' * (width - filled)}{RESET}"
     return f"{bar} {color}{clamped:>3.0f} %{RESET}"
 
@@ -405,6 +419,34 @@ def compute_eta_label(
     if smoothed_total > 0 and missing_to_full_ah > 0:
         return f"ETA full: {format_duration_hours(missing_to_full_ah / smoothed_total)}"
     return None
+
+
+def compute_total_soc(
+    target_macs: dict[str, str],
+    latest: dict[str, dict],
+) -> float | None:
+    readings: list[tuple[float, float | None]] = []
+    for mac in target_macs:
+        data = latest.get(mac)
+        if not data or not isinstance(data.get("battery_level"), (int, float)):
+            return None
+        capacity = data.get("design_capacity")
+        weight = (
+            float(capacity)
+            if isinstance(capacity, (int, float)) and capacity > 0
+            else None
+        )
+        readings.append((float(data["battery_level"]), weight))
+
+    if not readings:
+        return None
+    if all(weight is not None for _, weight in readings):
+        total_capacity = sum(weight for _, weight in readings if weight is not None)
+        weighted_soc = sum(
+            soc * weight for soc, weight in readings if weight is not None
+        )
+        return weighted_soc / total_capacity
+    return sum(soc for soc, _ in readings) / len(readings)
 
 
 async def discover_targets(
@@ -597,6 +639,9 @@ def render(
             f"Total Current: {total_current:>+6.2f} A",
             f"Power: {total_current * (sum(voltages) / len(voltages)):>+7.1f} W",
         ]
+        total_soc = compute_total_soc(target_macs, latest)
+        if total_soc is not None:
+            total_parts.append(f"Total SoC: {soc_bar(total_soc)}")
         eta_label = compute_eta_label(target_macs, latest, a_hist)
         if eta_label:
             total_parts.append(eta_label)

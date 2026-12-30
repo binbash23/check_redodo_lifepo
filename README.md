@@ -6,7 +6,11 @@ Runs on a Raspberry Pi Zero 2 W.
 
 ## Screenshot
 
-![Redodo battery monitor](pictures/screenshot_redodo_monitor_01.png)
+![Redodo battery monitor in the standard view](pictures/screenshot_redodo_monitor_01.png)
+
+Compact view on a mobile terminal (`--view compact`):
+
+![Redodo battery monitor in compact mobile view](pictures/screenshot_redodo_monitor_mobile_01.png)
 
 ## Features
 

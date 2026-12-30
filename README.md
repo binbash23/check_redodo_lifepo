@@ -16,6 +16,7 @@ Runs on a Raspberry Pi Zero 2 W.
 - Displays ANSI-colored pack voltage, current, temperatures labeled as `Cell` and `MOS`, a SoC bar with a linear red-to-yellow-to-green color gradient, per-cell voltages and delta (`Z1`–`Z4`), and voltage, current, power, and cell-voltage sparklines with current values and ranges (`HISTORY_LEN = 90`, 90 seconds). Graphs default to two rows high; current and power sparklines show absolute magnitudes while their numeric values and ranges remain signed.
 - Shows per-battery power and each battery's share of the combined absolute current.
 - Prints a parallel summary line (`Pack-Diff`, `Total Current`, `Power`, and a combined SoC bar) plus two-row-high rolling graph histories for total pack difference, current, and power when two or more batteries respond, with charge/discharge ETA when enough capacity and current data are available. Combined SoC is weighted by design capacity when all batteries report it, otherwise it is the average of their valid SoC readings.
+- Provides a selectable compact layout for small terminals with shorter names, narrower single-row graphs, and condensed battery and parallel-summary rows.
 - Warns about cell voltages below `3.000 V` or above `3.550 V`, cold charging below `2 °C`, MOS temperature above `55 °C`, and opposing battery currents (cross-current). Use `--bell` to ring the terminal bell when warnings appear.
 - Appends each successful battery reading to a daily CSV file (`redodo_log_YYYY-MM-DD.csv`), including timestamp, battery measurements, temperatures, and cell voltages. Logging can be disabled with `--no-log`.
 - Disconnects cleanly on `Ctrl+C`; after a connection error, it drops the failed connection and attempts to reconnect after the scan cooldown.
@@ -72,11 +73,12 @@ Optional command-line flags:
 python3 check_redodo.py --no-log  # disable daily CSV logging
 python3 check_redodo.py --bell    # ring the terminal bell on warnings
 python3 check_redodo.py --graph-height single  # use compact, one-row graphs
+python3 check_redodo.py --view compact  # compact layout for small terminals
 python3 check_redodo.py --devices-file batteries.txt --update-interval 2
 python3 check_redodo.py --history-length 120 --rescan-cooldown-sec 30
 ```
 
-Graphs are two rows high by default. Choose `--graph-height single` for compact graphs or `--graph-height double` for extra vertical resolution.
+The standard view is the default and uses two-row graphs. Choose `--view compact` for a narrower layout with single-row graphs and condensed readings; it preserves the configured history and graph ranges while downsampling visible plots to fit the terminal width. Battery names are shortened only for display. On terminals 22 rows high or shorter, compact view combines temperatures with the battery header and shows current cell voltages instead of per-cell history graphs; it keeps single-row graphs to fit more readings on screen. On taller terminals, `--graph-height double` restores two-row graphs in compact view. Use `--graph-height single` in the standard view for one-row graphs.
 The device file, update interval, graph history length, and missing-battery rescan cooldown can be set with `--devices-file`, `--update-interval`, `--history-length`, and `--rescan-cooldown-sec`, respectively. Update intervals, history lengths, and cooldowns must be greater than zero.
 
 Press `Ctrl+C` to stop the loop and close the Bluetooth connections cleanly.

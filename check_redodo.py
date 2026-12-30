@@ -7,6 +7,7 @@ from datetime import datetime
 import math
 from pathlib import Path
 import re
+import shutil
 import time
 from aiobmsble import BMSError
 from aiobmsble.utils import identify
@@ -112,6 +113,12 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--view",
+        choices=("standard", "compact"),
+        default="standard",
+        help="display layout (default: standard)",
+    )
+    parser.add_argument(
         "--no-log",
         action="store_true",
         help="disable daily CSV logging",
@@ -124,8 +131,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--graph-height",
         choices=("single", "double"),
-        default="double",
-        help="sparkline height (default: double)",
+        default=None,
+        help=(
+            "sparkline height (default: double in standard view, "
+            "single in compact view)"
+        ),
     )
     return parser.parse_args()
 
@@ -345,6 +355,18 @@ def sparkline_rows(
     return padding + "".join(top), padding + "".join(bottom)
 
 
+def downsample(values: deque[float], width: int) -> deque[float]:
+    if len(values) <= width:
+        return values
+    samples = list(values)
+    sampled: list[float] = []
+    for idx in range(width):
+        start = idx * len(samples) // width
+        end = (idx + 1) * len(samples) // width
+        sampled.append(sum(samples[start:end]) / (end - start))
+    return deque(sampled)
+
+
 def format_graph_lines(
     label: str,
     values: deque[float],
@@ -352,17 +374,20 @@ def format_graph_lines(
     value_range: str,
     color: str,
     double_height: bool,
-    history_len: int,
+    graph_width: int,
     low: float | None = None,
     high: float | None = None,
     current_color: str | None = None,
 ) -> list[str]:
+    graph_values = downsample(values, graph_width)
+    low = min(values) if low is None else low
+    high = max(values) if high is None else high
     if double_height:
         top, bottom = sparkline_rows(
-            values, low=low, high=high, history_len=history_len
+            graph_values, low=low, high=high, history_len=graph_width
         )
     else:
-        top = sparkline(values, width=history_len, low=low, high=high)
+        top = sparkline(graph_values, width=graph_width, low=low, high=high)
         bottom = ""
 
     label_width = 4 + len(label) + 1
@@ -480,15 +505,37 @@ def render(
     double_height_graphs: bool,
     interval_seconds: float,
     history_len: int,
+    compact_view: bool,
 ) -> None:
-    name_width = max(13, max(map(len, target_macs.values())))
+    terminal_size = shutil.get_terminal_size(fallback=(80, 24))
+    height_constrained = compact_view and terminal_size.lines <= 22
+    if height_constrained:
+        double_height_graphs = False
+    name_width = (
+        13
+        if compact_view
+        else max(13, max(map(len, target_macs.values())))
+    )
+    graph_width = (
+        min(
+            history_len,
+            30,
+            max(8, terminal_size.columns - SPARK_PREFIX_LEN - SPARK_SUFFIX_LEN),
+        )
+        if compact_view
+        else history_len
+    )
     now = datetime.now().strftime("%H:%M:%S")
     interval_label = format_interval(interval_seconds)
     window_label = format_window(interval_seconds, history_len)
 
     title = "Redodo 12V Parallel-Monitor"
-    meta = f"{now}  |  Run #{cycle}  |  Interval {interval_label} ({window_label})"
-    out: list[str] = ["", "\0header-rule\0"]
+    meta = (
+        f"{now} | #{cycle} | {interval_label}"
+        if height_constrained
+        else f"{now}  |  Run #{cycle}  |  Interval {interval_label} ({window_label})"
+    )
+    out: list[str] = [] if height_constrained else ["", "\0header-rule\0"]
 
     voltages: list[float] = []
     currents: list[float] = []
@@ -503,7 +550,18 @@ def render(
         data = latest.get(mac)
         if not data:
             reason = errors.get(mac, "waiting for first reading...")
-            out.append(f"{BOLD}{name:<{name_width}}{RESET} {RED}! {reason}{RESET}")
+            display_name = name
+            if compact_view and len(name) > name_width:
+                display_name = f"{name[:name_width - 1]}…"
+            if height_constrained:
+                max_reason_length = max(
+                    0, terminal_size.columns - name_width - len(" ! ")
+                )
+                if len(reason) > max_reason_length:
+                    reason = f"{reason[:max(0, max_reason_length - 1)]}…"
+            out.append(
+                f"{BOLD}{display_name:<{name_width}}{RESET} {RED}! {reason}{RESET}"
+            )
             out.append("\0section-rule\0")
             continue
 
@@ -526,9 +584,24 @@ def render(
         for warn in t_warns:
             active_warnings.append(f"{name}: {warn}")
 
-        out.append(
-            f"{BOLD}{name:<{name_width}}{RESET} {v_str}  │  {a_str}  │  {t_str}  │  {soc_bar(soc)}"
-        )
+        display_name = name
+        if compact_view and len(name) > name_width:
+            display_name = f"{name[:name_width - 1]}…"
+        if compact_view:
+            battery_line = (
+                f"{BOLD}{display_name:<{name_width}}{RESET} {v_str} │ {a_str} │ "
+                f"{soc_bar(soc, width=8)}"
+            )
+            if height_constrained:
+                out.append(f"{battery_line} │ {t_str}")
+            else:
+                out.append(battery_line)
+                out.append(f"  {DIM}Temps{RESET} {t_str}")
+        else:
+            out.append(
+                f"{BOLD}{display_name:<{name_width}}{RESET} {v_str}  │  {a_str}"
+                f"  │  {t_str}  │  {soc_bar(soc)}"
+            )
 
         if isinstance(charge_ah, (int, float)) and isinstance(design_ah, (int, float)):
             ah_str = f"{charge_ah:.2f} / {design_ah:g} Ah"
@@ -549,11 +622,16 @@ def render(
         else:
             share_str = "  - %"
 
-        out.append(
-            f"  {DIM}Status     {RESET} {ah_str}  │  Cycles: {cyc_str}"
-            f"  │  Power: {power_str}"
-            f"  │  Share: {share_str}"
-        )
+        if compact_view:
+            out.append(
+                f"  {DIM}Status{RESET} {ah_str} │ Cycles: {cyc_str}"
+                f" │ Power: {power_str} │ Share: {share_str}"
+            )
+        else:
+            out.append(
+                f"  {DIM}Status     {RESET} {ah_str}  │  Cycles: {cyc_str}"
+                f"  │  Power: {power_str}  │  Share: {share_str}"
+            )
 
         vh = v_hist[mac]
         if vh:
@@ -565,7 +643,7 @@ def render(
                     f"{min(vh):.3f}–{max(vh):.3f} V",
                     CYAN,
                     double_height_graphs,
-                    history_len,
+                    graph_width,
                 )
             )
 
@@ -580,7 +658,7 @@ def render(
                     f"{min(ah):+.2f}–{max(ah):+.2f} A",
                     YELLOW,
                     double_height_graphs,
-                    history_len,
+                    graph_width,
                 )
             )
 
@@ -595,60 +673,115 @@ def render(
                     f"{min(ph):+.1f}–{max(ph):+.1f} W",
                     CYAN,
                     double_height_graphs,
-                    history_len,
+                    graph_width,
                 )
             )
 
         cell_histories = c_hist[mac]
         if cells and cell_histories:
             delta_mv = round((max(cells) - min(cells)) * 1000)
-            all_cell_vals = [val for ch in cell_histories for val in ch]
-            c_low = min(all_cell_vals)
-            c_high = max(all_cell_vals)
-            out.append(f"  {DIM}Cells      {RESET} Current delta: {color_delta(delta_mv)}")
+            current_cells: list[float] = []
+            if not height_constrained:
+                all_cell_vals = [val for ch in cell_histories for val in ch]
+                c_low = min(all_cell_vals)
+                c_high = max(all_cell_vals)
+                out.append(
+                    f"  {DIM}Cells      {RESET} "
+                    f"Current delta: {color_delta(delta_mv)}"
+                )
             for idx, ch in enumerate(cell_histories, start=1):
                 cur_v = cells[idx - 1] if idx - 1 < len(cells) else ch[-1]
+                current_cells.append(cur_v)
                 cell_warn = cur_v < CELL_LOW_WARN_V or cur_v > CELL_HIGH_WARN_V
                 if cell_warn:
                     tag = "low" if cur_v < CELL_LOW_WARN_V else "high"
                     active_warnings.append(f"{name} Z{idx}: {cur_v:.3f}V ({tag})")
-                out.extend(
-                    format_graph_lines(
-                        f"Z{idx}",
-                        ch,
-                        f"{cur_v:.3f} V",
-                        f"{min(ch):.3f}–{max(ch):.3f} V",
-                        GREEN,
-                        double_height_graphs,
-                        history_len,
-                        low=c_low,
-                        high=c_high,
-                        current_color=RED if cell_warn else GREEN,
+                if not height_constrained:
+                    out.extend(
+                        format_graph_lines(
+                            f"Z{idx}",
+                            ch,
+                            f"{cur_v:.3f} V",
+                            f"{min(ch):.3f}–{max(ch):.3f} V",
+                            GREEN,
+                            double_height_graphs,
+                            graph_width,
+                            low=c_low,
+                            high=c_high,
+                            current_color=RED if cell_warn else GREEN,
+                        )
                     )
+            if height_constrained:
+                cell_values = " ".join(
+                    f"Z{idx} {value:.3f}"
+                    for idx, value in enumerate(current_cells, start=1)
+                )
+                out.append(
+                    f"  Cells Δ: {color_delta(delta_mv)} │ {cell_values}"
                 )
 
         if mac in errors:
-            out.append(f"  {YELLOW}! Connection interrupted: {errors[mac]}{RESET}")
-        out.append("\0section-rule\0")
+            error_text = errors[mac]
+            if height_constrained:
+                max_error_length = max(
+                    0, terminal_size.columns - name_width - len(" ! ")
+                )
+                if len(error_text) > max_error_length:
+                    error_text = f"{error_text[:max(0, max_error_length - 1)]}…"
+                out.append(
+                    f"{BOLD}{display_name:<{name_width}}{RESET} "
+                    f"{YELLOW}! {error_text}{RESET}"
+                )
+            else:
+                out.append(
+                    f"  {YELLOW}! Connection interrupted: {error_text}{RESET}"
+                )
+        if not height_constrained:
+            out.append("\0section-rule\0")
 
     if len(voltages) >= 2:
         pack_diff_mv = round((max(voltages) - min(voltages)) * 1000)
         total_current = sum(currents) if currents else 0.0
-        total_parts = [
-            f"{BOLD}{'Total':<{name_width}}{RESET} Pack-Diff: {color_delta(pack_diff_mv)}",
-            f"Total Current: {total_current:>+6.2f} A",
-            f"Power: {total_current * (sum(voltages) / len(voltages)):>+7.1f} W",
-        ]
+        total_power = total_current * (sum(voltages) / len(voltages))
         total_soc = compute_total_soc(target_macs, latest)
-        if total_soc is not None:
-            total_parts.append(f"Total SoC: {soc_bar(total_soc)}")
         eta_label = compute_eta_label(target_macs, latest, a_hist)
-        if eta_label:
-            total_parts.append(eta_label)
-        if any(c > 0.2 for c in currents) and any(c < -0.2 for c in currents):
-            total_parts.append(f"{YELLOW}Cross-current{RESET}")
+        has_cross_current = any(c > 0.2 for c in currents) and any(
+            c < -0.2 for c in currents
+        )
+        if has_cross_current:
             active_warnings.append("cross-current between packs")
-        out.append("  │  ".join(total_parts))
+        if compact_view:
+            out.append(
+                f"{BOLD}{'Total':<{name_width}}{RESET} "
+                f"Pack-Diff: {color_delta(pack_diff_mv)}"
+            )
+            out.append(
+                f"  Current: {total_current:>+6.2f} A │ Power: {total_power:>+7.1f} W"
+                + (
+                    f" │ SoC: {soc_bar(total_soc, width=8)}"
+                    if height_constrained and total_soc is not None
+                    else ""
+                )
+            )
+            if total_soc is not None and not height_constrained:
+                out.append(f"  Total SoC: {soc_bar(total_soc, width=8)}")
+            if eta_label:
+                out.append(f"  {eta_label}")
+            if has_cross_current and not height_constrained:
+                out.append(f"  {YELLOW}Cross-current{RESET}")
+        else:
+            total_parts = [
+                f"{BOLD}{'Total':<{name_width}}{RESET} Pack-Diff: {color_delta(pack_diff_mv)}",
+                f"Total Current: {total_current:>+6.2f} A",
+                f"Power: {total_power:>+7.1f} W",
+            ]
+            if total_soc is not None:
+                total_parts.append(f"Total SoC: {soc_bar(total_soc)}")
+            if eta_label:
+                total_parts.append(eta_label)
+            if has_cross_current:
+                total_parts.append(f"{YELLOW}Cross-current{RESET}")
+            out.append("  │  ".join(total_parts))
 
     if total_pack_diff_hist:
         out.extend(
@@ -659,7 +792,7 @@ def render(
                 f"{min(total_pack_diff_hist):.0f}–{max(total_pack_diff_hist):.0f} mV",
                 CYAN,
                 double_height_graphs,
-                history_len,
+                graph_width,
             )
         )
     if total_current_hist:
@@ -672,7 +805,7 @@ def render(
                 f"{min(total_current_hist):+.2f}–{max(total_current_hist):+.2f} A",
                 YELLOW,
                 double_height_graphs,
-                history_len,
+                graph_width,
             )
         )
     if total_power_hist:
@@ -685,13 +818,18 @@ def render(
                 f"{min(total_power_hist):+.1f}–{max(total_power_hist):+.1f} W",
                 CYAN,
                 double_height_graphs,
-                history_len,
+                graph_width,
             )
         )
 
     if active_warnings:
         bell_char = "\a" if bell else ""
-        out.append(f"{bell_char}{RED}! Warning: {' | '.join(active_warnings)}{RESET}")
+        warning_text = (
+            f"Warning: {len(active_warnings)} condition(s); see battery readings"
+            if height_constrained
+            else f"Warning: {' | '.join(active_warnings)}"
+        )
+        out.append(f"{bell_char}{RED}! {warning_text}{RESET}")
 
     log_label = f"Log: {log_path.name}" if log_path is not None else "Log: disabled (--no-log)"
     out.append(f"{DIM}{log_label}  |  Exit with Ctrl+C (cleanly disconnects BLE){RESET}")
@@ -701,14 +839,17 @@ def render(
         if line not in {"\0header-rule\0", "\0section-rule\0"}
     ]
     width = max(len(title) + len(meta) + 2, *visible_widths)
-    header_gap = " " * (width - len(title) - len(meta))
-    out[0] = f"{BOLD}{CYAN}{title}{RESET}{header_gap}{DIM}{meta}{RESET}"
-    out = [
-        "═" * width if line == "\0header-rule\0"
-        else "─" * width if line == "\0section-rule\0"
-        else line
-        for line in out
-    ]
+    if height_constrained:
+        out.insert(0, f"{BOLD}{CYAN}{title}{RESET}  {DIM}{meta}{RESET}")
+    else:
+        header_gap = " " * (width - len(title) - len(meta))
+        out[0] = f"{BOLD}{CYAN}{title}{RESET}{header_gap}{DIM}{meta}{RESET}"
+        out = [
+            "═" * width if line == "\0header-rule\0"
+            else "─" * width if line == "\0section-rule\0"
+            else line
+            for line in out
+        ]
     print(CLEAR_SCREEN + "\n".join(out), flush=True)
 
 
@@ -860,9 +1001,14 @@ async def main() -> None:
                     cycle,
                     log_path,
                     args.bell,
-                    args.graph_height == "double",
+                    (
+                        args.graph_height
+                        or ("single" if args.view == "compact" else "double")
+                    )
+                    == "double",
                     args.interval_seconds,
                     args.history_length,
+                    args.view == "compact",
                 )
 
                 elapsed = time.monotonic() - started

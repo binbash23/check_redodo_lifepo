@@ -2,6 +2,8 @@
 
 Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFePO4 batteries on Ubuntu using `aiobmsble` and `bleak`.
 
+Runs on a Raspberry Pi Zero 2 W.
+
 ## Screenshot
 
 ![Redodo battery monitor](pictures/screenshot_redodo_monitor_01.png)
@@ -20,7 +22,7 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 
 ## Requirements
 
-- Ubuntu with BlueZ (`bluez`) and Python 3 (`python3-venv`, `python3-pip`)
+- Ubuntu or Raspberry Pi OS with BlueZ (`bluez`) and Python 3 (`python3-venv`, `python3-pip`)
 - `aiobmsble` (pulls in `bleak`)
 
 ## Setup

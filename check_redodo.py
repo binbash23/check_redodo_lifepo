@@ -68,6 +68,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="ring terminal bell when a threshold warning triggers",
     )
+    parser.add_argument(
+        "--graph-height",
+        choices=("single", "double"),
+        default="double",
+        help="sparkline height (default: double)",
+    )
     return parser.parse_args()
 
 
@@ -238,6 +244,74 @@ def sparkline(
     return f"{pad}{''.join(chars)}"
 
 
+def sparkline_rows(
+    values: deque[float],
+    low: float | None = None,
+    high: float | None = None,
+) -> tuple[str, str]:
+    if not values:
+        return " " * HISTORY_LEN, " " * HISTORY_LEN
+
+    v_low = min(values) if low is None else low
+    v_high = max(values) if high is None else high
+    span = v_high - v_low
+    top: list[str] = []
+    bottom: list[str] = []
+    for value in values:
+        level = (
+            len(SPARK_CHARS)
+            if span < 1e-6
+            else round(
+                max(0.0, min(1.0, (value - v_low) / span))
+                * (2 * len(SPARK_CHARS) - 1)
+            )
+        )
+        if level < len(SPARK_CHARS):
+            top.append(" ")
+            bottom.append(SPARK_CHARS[level])
+        else:
+            top.append(SPARK_CHARS[level - len(SPARK_CHARS)])
+            bottom.append(SPARK_CHARS[-1])
+
+    padding = " " * max(0, HISTORY_LEN - len(values))
+    return padding + "".join(top), padding + "".join(bottom)
+
+
+def format_graph_lines(
+    label: str,
+    values: deque[float],
+    current_value: str,
+    value_range: str,
+    color: str,
+    double_height: bool,
+    low: float | None = None,
+    high: float | None = None,
+    current_color: str | None = None,
+) -> list[str]:
+    if double_height:
+        top, bottom = sparkline_rows(values, low=low, high=high)
+    else:
+        top = sparkline(values, low=low, high=high)
+        bottom = ""
+
+    label_width = 4 + len(label) + 1
+    prefix = f"    {DIM}{label}{RESET} " + " " * max(
+        0, SPARK_PREFIX_LEN - label_width
+    )
+    current = f"{current_color or color}{current_value:<{CURRENT_SUFFIX_LEN}}{RESET}"
+    suffix = (
+        f"  {current}{DIM}  │  "
+        f"{value_range:<{RANGE_SUFFIX_LEN}}{RESET}"
+    )
+    first_line = f"{prefix}{color}{top}{RESET}"
+    if not double_height:
+        return [first_line + suffix]
+    return [
+        first_line,
+        f"{' ' * SPARK_PREFIX_LEN}{color}{bottom}{RESET}{suffix}",
+    ]
+
+
 def compute_eta_label(
     target_macs: dict[str, str],
     latest: dict[str, dict],
@@ -304,6 +378,7 @@ def render(
     cycle: int,
     log_path: Path | None,
     bell: bool,
+    double_height_graphs: bool,
 ) -> None:
     width = LINE_WIDTH
     sep = "─" * width
@@ -387,31 +462,43 @@ def render(
 
         vh = v_hist[mac]
         if vh:
-            out.append(
-                f"    {DIM}V{RESET}  {CYAN}{sparkline(vh)}{RESET}"
-                f"  {RESET}{CYAN}{f'{vh[-1]:.3f} V':<{CURRENT_SUFFIX_LEN}}{RESET}"
-                f"{DIM}  │  "
-                f"{f'{min(vh):.3f}–{max(vh):.3f} V':<{RANGE_SUFFIX_LEN}}{RESET}"
+            out.extend(
+                format_graph_lines(
+                    "V",
+                    vh,
+                    f"{vh[-1]:.3f} V",
+                    f"{min(vh):.3f}–{max(vh):.3f} V",
+                    CYAN,
+                    double_height_graphs,
+                )
             )
 
         ah = a_hist[mac]
         if ah:
             abs_ah = deque(abs(value) for value in ah)
-            out.append(
-                f"    {DIM}I{RESET}  {YELLOW}{sparkline(abs_ah)}{RESET}"
-                f"  {RESET}{YELLOW}{f'{ah[-1]:+.2f} A':<{CURRENT_SUFFIX_LEN}}{RESET}"
-                f"{DIM}  │  "
-                f"{f'{min(ah):+.2f}–{max(ah):+.2f} A':<{RANGE_SUFFIX_LEN}}{RESET}"
+            out.extend(
+                format_graph_lines(
+                    "I",
+                    abs_ah,
+                    f"{ah[-1]:+.2f} A",
+                    f"{min(ah):+.2f}–{max(ah):+.2f} A",
+                    YELLOW,
+                    double_height_graphs,
+                )
             )
 
         ph = p_hist[mac]
         if ph:
             abs_ph = deque(abs(value) for value in ph)
-            out.append(
-                f"    {DIM}P{RESET}  {CYAN}{sparkline(abs_ph)}{RESET}"
-                f"  {RESET}{CYAN}{f'{ph[-1]:+.1f} W':<{CURRENT_SUFFIX_LEN}}{RESET}"
-                f"{DIM}  │  "
-                f"{f'{min(ph):+.1f}–{max(ph):+.1f} W':<{RANGE_SUFFIX_LEN}}{RESET}"
+            out.extend(
+                format_graph_lines(
+                    "P",
+                    abs_ph,
+                    f"{ph[-1]:+.1f} W",
+                    f"{min(ph):+.1f}–{max(ph):+.1f} W",
+                    CYAN,
+                    double_height_graphs,
+                )
             )
 
         cell_histories = c_hist[mac]
@@ -427,16 +514,18 @@ def render(
                 if cell_warn:
                     tag = "low" if cur_v < CELL_LOW_WARN_V else "high"
                     active_warnings.append(f"{name} Z{idx}: {cur_v:.3f}V ({tag})")
-                v_label = f"{cur_v:.3f} V"
-                if cell_warn:
-                    v_label = f"{RED}{v_label:<{CURRENT_SUFFIX_LEN}}{RESET}"
-                else:
-                    v_label = f"{v_label:<{CURRENT_SUFFIX_LEN}}"
-                out.append(
-                    f"    {DIM}Z{idx}{RESET} "
-                    f"{GREEN}{sparkline(ch, low=c_low, high=c_high)}{RESET}"
-                    f"  {v_label}{DIM}  │  "
-                    f"{f'{min(ch):.3f}–{max(ch):.3f} V':<{RANGE_SUFFIX_LEN}}{RESET}"
+                out.extend(
+                    format_graph_lines(
+                        f"Z{idx}",
+                        ch,
+                        f"{cur_v:.3f} V",
+                        f"{min(ch):.3f}–{max(ch):.3f} V",
+                        GREEN,
+                        double_height_graphs,
+                        low=c_low,
+                        high=c_high,
+                        current_color=RED if cell_warn else GREEN,
+                    )
                 )
 
         if mac in errors:
@@ -460,27 +549,39 @@ def render(
         out.append("  │  ".join(total_parts))
 
     if total_pack_diff_hist:
-        out.append(
-            f"   {DIM}ΔV{RESET}  {CYAN}{sparkline(total_pack_diff_hist)}{RESET}"
-            f"  {RESET}{CYAN}{f'{total_pack_diff_hist[-1]:.0f} mV':<{CURRENT_SUFFIX_LEN}}{RESET}"
-            f"{DIM}  │  "
-            f"{f'{min(total_pack_diff_hist):.0f}–{max(total_pack_diff_hist):.0f} mV':<{RANGE_SUFFIX_LEN}}{RESET}"
+        out.extend(
+            format_graph_lines(
+                "ΔV",
+                total_pack_diff_hist,
+                f"{total_pack_diff_hist[-1]:.0f} mV",
+                f"{min(total_pack_diff_hist):.0f}–{max(total_pack_diff_hist):.0f} mV",
+                CYAN,
+                double_height_graphs,
+            )
         )
     if total_current_hist:
         abs_total_current = deque(abs(value) for value in total_current_hist)
-        out.append(
-            f"   {DIM}ΣI{RESET}  {YELLOW}{sparkline(abs_total_current)}{RESET}"
-            f"  {RESET}{YELLOW}{f'{total_current_hist[-1]:+.2f} A':<{CURRENT_SUFFIX_LEN}}{RESET}"
-            f"{DIM}  │  "
-            f"{f'{min(total_current_hist):+.2f}–{max(total_current_hist):+.2f} A':<{RANGE_SUFFIX_LEN}}{RESET}"
+        out.extend(
+            format_graph_lines(
+                "ΣI",
+                abs_total_current,
+                f"{total_current_hist[-1]:+.2f} A",
+                f"{min(total_current_hist):+.2f}–{max(total_current_hist):+.2f} A",
+                YELLOW,
+                double_height_graphs,
+            )
         )
     if total_power_hist:
         abs_total_power = deque(abs(value) for value in total_power_hist)
-        out.append(
-            f"   {DIM}ΣP{RESET}  {CYAN}{sparkline(abs_total_power)}{RESET}"
-            f"  {RESET}{CYAN}{f'{total_power_hist[-1]:+.1f} W':<{CURRENT_SUFFIX_LEN}}{RESET}"
-            f"{DIM}  │  "
-            f"{f'{min(total_power_hist):+.1f}–{max(total_power_hist):+.1f} W':<{RANGE_SUFFIX_LEN}}{RESET}"
+        out.extend(
+            format_graph_lines(
+                "ΣP",
+                abs_total_power,
+                f"{total_power_hist[-1]:+.1f} W",
+                f"{min(total_power_hist):+.1f}–{max(total_power_hist):+.1f} W",
+                CYAN,
+                double_height_graphs,
+            )
         )
 
     if active_warnings:
@@ -637,6 +738,7 @@ async def main() -> None:
                     cycle,
                     log_path,
                     args.bell,
+                    args.graph_height == "double",
                 )
 
                 elapsed = time.monotonic() - started

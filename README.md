@@ -8,7 +8,7 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
 
 ## Features
 
-- Reads battery names and MAC addresses from `redodo_macs.txt` in the same directory as `check_redodo.py` (supports `#` comments and blank lines).
+- Reads battery names and MAC addresses from `devices.txt` in the same directory as `check_redodo.py` by default (supports `#` comments and blank lines). Override the path with `--devices-file`.
 - Auto-detects the BMS protocol via `aiobmsble.utils.identify`.
 - Polls every `1.0` seconds (`INTERVAL_SECONDS`), keeping active connections open across loop iterations and rescanning for unavailable batteries every `15` seconds (`RESCAN_COOLDOWN_SECONDS`).
 - Displays ANSI-colored pack voltage, current, temperatures labeled as `Cell` and `MOS`, SoC bar, per-cell voltages and delta (`Z1`–`Z4`), and voltage, current, power, and cell-voltage sparklines with current values and ranges (`HISTORY_LEN = 90`, 90 seconds). Graphs default to two rows high; current and power sparklines show absolute magnitudes while their numeric values and ranges remain signed.
@@ -47,7 +47,7 @@ Terminal monitor for reading one or more Bluetooth Low Energy (BLE) Redodo LiFeP
    pip install aiobmsble
    ```
 
-4. Create `redodo_macs.txt` next to `check_redodo.py` using either `Name, MAC` or a bare MAC address per line:
+4. Create `devices.txt` next to `check_redodo.py` using either `Name, MAC` or a bare MAC address per line:
 
    ```text
    # Redodo 12V Parallel Setup
@@ -70,23 +70,26 @@ Optional command-line flags:
 python3 check_redodo.py --no-log  # disable daily CSV logging
 python3 check_redodo.py --bell    # ring the terminal bell on warnings
 python3 check_redodo.py --graph-height single  # use compact, one-row graphs
+python3 check_redodo.py --devices-file batteries.txt --update-interval 2
+python3 check_redodo.py --history-length 120 --rescan-cooldown-sec 30
 ```
 
 Graphs are two rows high by default. Choose `--graph-height single` for compact graphs or `--graph-height double` for extra vertical resolution.
+The device file, update interval, graph history length, and missing-battery rescan cooldown can be set with `--devices-file`, `--update-interval`, `--history-length`, and `--rescan-cooldown-sec`, respectively. Update intervals, history lengths, and cooldowns must be greater than zero.
 
 Press `Ctrl+C` to stop the loop and close the Bluetooth connections cleanly.
 
 ## Configuration Constants
 
-Edit the top of `check_redodo.py` to adjust behavior:
+The command-line options override these defaults:
 
 | Constant | Default | Description |
 | :--- | :--- | :--- |
-| `DEVICES_FILE` | `redodo_macs.txt` | Path to the MAC list next to `check_redodo.py` |
+| `DEVICES_FILE` | `devices.txt` | Device names and MACs file (`--devices-file`) |
 | `CSV_LOG_PREFIX` | `redodo_log` | Prefix for daily CSV logs saved next to `check_redodo.py` |
-| `INTERVAL_SECONDS` | `1.0` | Polling interval in seconds |
-| `HISTORY_LEN` | `90` | Number of samples kept per sparkline (90 seconds at the 1-second interval) |
-| `RESCAN_COOLDOWN_SECONDS` | `15.0` | Delay before retrying discovery for an unavailable battery |
+| `INTERVAL_SECONDS` | `1.0` | Polling interval in seconds (`--update-interval`) |
+| `HISTORY_LEN` | `90` | Number of samples kept per sparkline (`--history-length`) |
+| `RESCAN_COOLDOWN_SECONDS` | `15.0` | Delay before retrying discovery for an unavailable battery (`--rescan-cooldown-sec`) |
 
 Color thresholds:
 

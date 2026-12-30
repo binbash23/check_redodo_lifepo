@@ -4,13 +4,15 @@ from collections import deque
 from contextlib import AsyncExitStack
 import csv
 from datetime import datetime
+import math
 from pathlib import Path
+import re
 import time
 from aiobmsble import BMSError
 from aiobmsble.utils import identify
 from bleak import BleakScanner
 
-DEVICES_FILE = Path(__file__).with_name("redodo_macs.txt")
+DEVICES_FILE = Path(__file__).with_name("devices.txt")
 CSV_LOG_PREFIX = "redodo_log"
 INTERVAL_SECONDS = 1.0
 HISTORY_LEN = 90
@@ -26,7 +28,6 @@ SPARK_PREFIX_LEN = 7
 RANGE_SUFFIX_LEN = 18
 CURRENT_SUFFIX_LEN = 11
 SPARK_SUFFIX_LEN = RANGE_SUFFIX_LEN + 5 + CURRENT_SUFFIX_LEN
-LINE_WIDTH = SPARK_PREFIX_LEN + HISTORY_LEN + SPARK_SUFFIX_LEN
 
 RESET = "\033[0m"
 BOLD = "\033[1m"
@@ -36,6 +37,7 @@ YELLOW = "\033[33m"
 RED = "\033[31m"
 CYAN = "\033[36m"
 CLEAR_SCREEN = "\033[2J\033[H"
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 CSV_FIELDS = [
     "timestamp",
@@ -56,8 +58,59 @@ CSV_FIELDS = [
 ]
 
 
+def positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than zero")
+    return parsed
+
+
+def positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Redodo 12V Parallel-Monitor")
+    parser.add_argument(
+        "--devices-file",
+        type=Path,
+        default=DEVICES_FILE,
+        help=f"battery names and MAC addresses file (default: {DEVICES_FILE.name})",
+    )
+    parser.add_argument(
+        "--update-interval",
+        "--interval",
+        dest="interval_seconds",
+        type=positive_float,
+        default=INTERVAL_SECONDS,
+        help=f"seconds between updates (default: {INTERVAL_SECONDS:g})",
+    )
+    parser.add_argument(
+        "--history-length",
+        type=positive_int,
+        default=HISTORY_LEN,
+        help=f"samples retained for each graph (default: {HISTORY_LEN})",
+    )
+    parser.add_argument(
+        "--rescan-cooldown-sec",
+        "--rescan-cooldown",
+        dest="rescan_cooldown_seconds",
+        type=positive_float,
+        default=RESCAN_COOLDOWN_SECONDS,
+        help=(
+            "seconds between scans for missing batteries "
+            f"(default: {RESCAN_COOLDOWN_SECONDS:g})"
+        ),
+    )
     parser.add_argument(
         "--no-log",
         action="store_true",
@@ -248,9 +301,10 @@ def sparkline_rows(
     values: deque[float],
     low: float | None = None,
     high: float | None = None,
+    history_len: int = HISTORY_LEN,
 ) -> tuple[str, str]:
     if not values:
-        return " " * HISTORY_LEN, " " * HISTORY_LEN
+        return " " * history_len, " " * history_len
 
     v_low = min(values) if low is None else low
     v_high = max(values) if high is None else high
@@ -273,7 +327,7 @@ def sparkline_rows(
             top.append(SPARK_CHARS[level - len(SPARK_CHARS)])
             bottom.append(SPARK_CHARS[-1])
 
-    padding = " " * max(0, HISTORY_LEN - len(values))
+    padding = " " * max(0, history_len - len(values))
     return padding + "".join(top), padding + "".join(bottom)
 
 
@@ -284,14 +338,17 @@ def format_graph_lines(
     value_range: str,
     color: str,
     double_height: bool,
+    history_len: int,
     low: float | None = None,
     high: float | None = None,
     current_color: str | None = None,
 ) -> list[str]:
     if double_height:
-        top, bottom = sparkline_rows(values, low=low, high=high)
+        top, bottom = sparkline_rows(
+            values, low=low, high=high, history_len=history_len
+        )
     else:
-        top = sparkline(values, low=low, high=high)
+        top = sparkline(values, width=history_len, low=low, high=high)
         bottom = ""
 
     label_width = 4 + len(label) + 1
@@ -379,22 +436,17 @@ def render(
     log_path: Path | None,
     bell: bool,
     double_height_graphs: bool,
+    interval_seconds: float,
+    history_len: int,
 ) -> None:
     name_width = max(13, max(map(len, target_macs.values())))
-    width = LINE_WIDTH + name_width - 13
-    sep = "─" * width
     now = datetime.now().strftime("%H:%M:%S")
-    interval_label = format_interval(INTERVAL_SECONDS)
-    window_label = format_window(INTERVAL_SECONDS, HISTORY_LEN)
+    interval_label = format_interval(interval_seconds)
+    window_label = format_window(interval_seconds, history_len)
 
     title = "Redodo 12V Parallel-Monitor"
     meta = f"{now}  |  Run #{cycle}  |  Interval {interval_label} ({window_label})"
-    header_gap = " " * max(2, width - len(title) - len(meta))
-
-    out: list[str] = [
-        f"{BOLD}{CYAN}{title}{RESET}{header_gap}{DIM}{meta}{RESET}",
-        "═" * width,
-    ]
+    out: list[str] = ["", "\0header-rule\0"]
 
     voltages: list[float] = []
     currents: list[float] = []
@@ -410,7 +462,7 @@ def render(
         if not data:
             reason = errors.get(mac, "waiting for first reading...")
             out.append(f"{BOLD}{name:<{name_width}}{RESET} {RED}! {reason}{RESET}")
-            out.append(sep)
+            out.append("\0section-rule\0")
             continue
 
         voltage = data.get("voltage")
@@ -471,6 +523,7 @@ def render(
                     f"{min(vh):.3f}–{max(vh):.3f} V",
                     CYAN,
                     double_height_graphs,
+                    history_len,
                 )
             )
 
@@ -485,6 +538,7 @@ def render(
                     f"{min(ah):+.2f}–{max(ah):+.2f} A",
                     YELLOW,
                     double_height_graphs,
+                    history_len,
                 )
             )
 
@@ -499,6 +553,7 @@ def render(
                     f"{min(ph):+.1f}–{max(ph):+.1f} W",
                     CYAN,
                     double_height_graphs,
+                    history_len,
                 )
             )
 
@@ -523,6 +578,7 @@ def render(
                         f"{min(ch):.3f}–{max(ch):.3f} V",
                         GREEN,
                         double_height_graphs,
+                        history_len,
                         low=c_low,
                         high=c_high,
                         current_color=RED if cell_warn else GREEN,
@@ -531,7 +587,7 @@ def render(
 
         if mac in errors:
             out.append(f"  {YELLOW}! Connection interrupted: {errors[mac]}{RESET}")
-        out.append(sep)
+        out.append("\0section-rule\0")
 
     if len(voltages) >= 2:
         pack_diff_mv = round((max(voltages) - min(voltages)) * 1000)
@@ -558,6 +614,7 @@ def render(
                 f"{min(total_pack_diff_hist):.0f}–{max(total_pack_diff_hist):.0f} mV",
                 CYAN,
                 double_height_graphs,
+                history_len,
             )
         )
     if total_current_hist:
@@ -570,6 +627,7 @@ def render(
                 f"{min(total_current_hist):+.2f}–{max(total_current_hist):+.2f} A",
                 YELLOW,
                 double_height_graphs,
+                history_len,
             )
         )
     if total_power_hist:
@@ -582,6 +640,7 @@ def render(
                 f"{min(total_power_hist):+.1f}–{max(total_power_hist):+.1f} W",
                 CYAN,
                 double_height_graphs,
+                history_len,
             )
         )
 
@@ -591,31 +650,45 @@ def render(
 
     log_label = f"Log: {log_path.name}" if log_path is not None else "Log: disabled (--no-log)"
     out.append(f"{DIM}{log_label}  |  Exit with Ctrl+C (cleanly disconnects BLE){RESET}")
+    visible_widths = [
+        len(ANSI_ESCAPE_RE.sub("", line))
+        for line in out
+        if line not in {"\0header-rule\0", "\0section-rule\0"}
+    ]
+    width = max(len(title) + len(meta) + 2, *visible_widths)
+    header_gap = " " * (width - len(title) - len(meta))
+    out[0] = f"{BOLD}{CYAN}{title}{RESET}{header_gap}{DIM}{meta}{RESET}"
+    out = [
+        "═" * width if line == "\0header-rule\0"
+        else "─" * width if line == "\0section-rule\0"
+        else line
+        for line in out
+    ]
     print(CLEAR_SCREEN + "\n".join(out), flush=True)
 
 
 async def main() -> None:
     args = parse_args()
     try:
-        target_macs = load_devices(DEVICES_FILE)
+        target_macs = load_devices(args.devices_file)
     except FileNotFoundError as exc:
         print(f"{RED}{exc}{RESET}")
         return
 
     if not target_macs:
-        print(f"{YELLOW}No MAC addresses found in {DEVICES_FILE.name}.{RESET}")
+        print(f"{YELLOW}No MAC addresses found in {args.devices_file.name}.{RESET}")
         return
 
     active_bms: dict[str, object] = {}
     last_scan_attempt: dict[str, float] = {}
     latest: dict[str, dict] = {}
-    v_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
-    a_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
-    p_hist = {mac: deque(maxlen=HISTORY_LEN) for mac in target_macs}
+    v_hist = {mac: deque(maxlen=args.history_length) for mac in target_macs}
+    a_hist = {mac: deque(maxlen=args.history_length) for mac in target_macs}
+    p_hist = {mac: deque(maxlen=args.history_length) for mac in target_macs}
     c_hist: dict[str, list[deque[float]]] = {mac: [] for mac in target_macs}
-    total_pack_diff_hist: deque[float] = deque(maxlen=HISTORY_LEN)
-    total_current_hist: deque[float] = deque(maxlen=HISTORY_LEN)
-    total_power_hist: deque[float] = deque(maxlen=HISTORY_LEN)
+    total_pack_diff_hist: deque[float] = deque(maxlen=args.history_length)
+    total_current_hist: deque[float] = deque(maxlen=args.history_length)
+    total_power_hist: deque[float] = deque(maxlen=args.history_length)
     cycle = 0
 
     try:
@@ -634,7 +707,8 @@ async def main() -> None:
                     if m not in active_bms
                     and (
                         m not in last_scan_attempt
-                        or started - last_scan_attempt[m] >= RESCAN_COOLDOWN_SECONDS
+                        or started - last_scan_attempt[m]
+                        >= args.rescan_cooldown_seconds
                     )
                 }
                 if due_missing:
@@ -658,7 +732,7 @@ async def main() -> None:
                             remaining = max(
                                 0,
                                 round(
-                                    RESCAN_COOLDOWN_SECONDS
+                                    args.rescan_cooldown_seconds
                                     - (started - last_scan_attempt.get(mac, started))
                                 ),
                             )
@@ -690,7 +764,9 @@ async def main() -> None:
                         cells = data.get("cell_voltages", [])
                         if cells:
                             while len(c_hist[mac]) < len(cells):
-                                c_hist[mac].append(deque(maxlen=HISTORY_LEN))
+                                c_hist[mac].append(
+                                    deque(maxlen=args.history_length)
+                                )
                             for idx, cell_v in enumerate(cells):
                                 if isinstance(cell_v, (int, float)):
                                     c_hist[mac][idx].append(float(cell_v))
@@ -740,10 +816,12 @@ async def main() -> None:
                     log_path,
                     args.bell,
                     args.graph_height == "double",
+                    args.interval_seconds,
+                    args.history_length,
                 )
 
                 elapsed = time.monotonic() - started
-                await asyncio.sleep(max(0.05, INTERVAL_SECONDS - elapsed))
+                await asyncio.sleep(max(0.05, args.interval_seconds - elapsed))
     except KeyboardInterrupt:
         print(f"\n{DIM}Monitor stopped; Bluetooth connections disconnected.{RESET}")
 

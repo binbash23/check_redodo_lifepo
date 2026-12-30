@@ -380,7 +380,8 @@ def render(
     bell: bool,
     double_height_graphs: bool,
 ) -> None:
-    width = LINE_WIDTH
+    name_width = max(13, max(map(len, target_macs.values())))
+    width = LINE_WIDTH + name_width - 13
     sep = "─" * width
     now = datetime.now().strftime("%H:%M:%S")
     interval_label = format_interval(INTERVAL_SECONDS)
@@ -408,7 +409,7 @@ def render(
         data = latest.get(mac)
         if not data:
             reason = errors.get(mac, "waiting for first reading...")
-            out.append(f"{BOLD}{name:<13}{RESET} {RED}! {reason}{RESET}")
+            out.append(f"{BOLD}{name:<{name_width}}{RESET} {RED}! {reason}{RESET}")
             out.append(sep)
             continue
 
@@ -432,7 +433,7 @@ def render(
             active_warnings.append(f"{name}: {warn}")
 
         out.append(
-            f"{BOLD}{name:<13}{RESET} {v_str}  │  {a_str}  │  {t_str}  │  {soc_bar(soc)}"
+            f"{BOLD}{name:<{name_width}}{RESET} {v_str}  │  {a_str}  │  {t_str}  │  {soc_bar(soc)}"
         )
 
         if isinstance(charge_ah, (int, float)) and isinstance(design_ah, (int, float)):
@@ -536,7 +537,7 @@ def render(
         pack_diff_mv = round((max(voltages) - min(voltages)) * 1000)
         total_current = sum(currents) if currents else 0.0
         total_parts = [
-            f"{BOLD}{'Total':<13}{RESET} Pack-Diff: {color_delta(pack_diff_mv)}",
+            f"{BOLD}{'Total':<{name_width}}{RESET} Pack-Diff: {color_delta(pack_diff_mv)}",
             f"Total Current: {total_current:>+6.2f} A",
             f"Power: {total_current * (sum(voltages) / len(voltages)):>+7.1f} W",
         ]
